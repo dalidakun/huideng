@@ -174,7 +174,8 @@ class MyApp extends StatefulWidget {
   /// 用户是否已同意《用户协议》与《隐私政策》（启动时读自本地存储）。
   final bool privacyAgreed;
 
-  /// 冷启动时的桌面快捷方式动作（continue_reading / quick_checkin），无则为 null。
+  /// 冷启动时的桌面快捷方式动作（continue_reading / new_note / quick_checkin /
+  /// deepseek_chat），无则为 null。
   final String? startupAction;
 
   const MyApp({super.key, required this.privacyAgreed, this.startupAction});
@@ -379,7 +380,8 @@ class _AppEntry extends StatefulWidget {
   /// 主页状态引用：供根路由侧滑返回时检查/退出经藏搜索模式。
   final GlobalKey<_MainPageState> mainPageKey;
 
-  /// 冷启动快捷方式动作：continue_reading 时启动图结束后直接进入阅读页。
+  /// 冷启动快捷方式动作：继续阅读 / 新建笔记 / DeepSeek 会在启动图阶段
+  /// 直接进入目标页面；一键打卡由原生侧无界面处理。
   final String? startupAction;
 
   @override
@@ -400,6 +402,11 @@ class _AppEntryState extends State<_AppEntry> {
   /// 桌面「新建笔记」快捷方式：跳过计时启动图，首帧后直接打开新建笔记输入框。
   bool get _continueToNote => widget.startupAction == ShortcutActions.newNote;
 
+  /// 桌面「DeepSeek」快捷方式：跳过计时启动图，首帧后按「首页下拉露出」的
+  /// 同一套展示层直接打开 DeepSeek 聊天页（关闭后停在首页）。
+  bool get _continueToDeepSeek =>
+      widget.startupAction == ShortcutActions.deepSeekChat;
+
   @override
   void initState() {
     super.initState();
@@ -410,6 +417,12 @@ class _AppEntryState extends State<_AppEntry> {
     } else if (_continueToNote) {
       // 同理：首帧渲染出静态启动图 cover 后立即打开新建笔记输入框。
       WidgetsBinding.instance.addPostFrameCallback((_) => _openStartupNote());
+    } else if (_continueToDeepSeek) {
+      // DeepSeek 展示层挂在主页之上（与「首页下拉」完全相同）：先直接把主页
+      // 作为底图构建出来，首帧后触发露出动画，用户只看到「主页下滑 → DeepSeek」。
+      _showMain = true;
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _openStartupDeepSeek());
     }
   }
 
@@ -503,6 +516,16 @@ class _AppEntryState extends State<_AppEntry> {
         child: const NoteEditPage(),
       ),
     )));
+  }
+
+  /// 首帧后按「首页下拉露出」的同一套展示层直接露出 DeepSeek 聊天页。
+  ///
+  /// 不另建路由：`homeReveal` 驱动的 [_PullRevealStage] 就是首页下拉时用的那一层，
+  /// 因此这里进入的页面、WebView 会话、关闭方式都与手动下拉完全一致。
+  void _openStartupDeepSeek() {
+    if (!mounted) return;
+    _afterStartup();
+    homeReveal.value = true;
   }
 
   /// 阅读页首帧渲染完成：撤掉遮盖层，并把根部内容切成主页（主页在阅读页之下，
@@ -1104,6 +1127,17 @@ class _MainPageState extends State<MainPage>
             child: const NoteEditPage(),
           ),
         )));
+        break;
+      case ShortcutActions.deepSeekChat:
+        // 与「首页下拉露出 DeepSeek」走同一套展示层：先收起盖在它上面的其它
+        // AI 入口与个人菜单，再回到主页根路由，最后触发露出动画。
+        // 关闭（侧滑返回 / 上推）后停在首页，和手动下拉的体验一致。
+        assistantVisible.value = false;
+        assistantReveal.value = false;
+        if (_sideMenuOpen) unawaited(_closeSideMenu());
+        navigatorKey.currentState?.popUntil((r) => r.isFirst);
+        if (_currentIndex != 0) _switchToTab(0);
+        homeReveal.value = true;
         break;
       case ShortcutActions.quickCheckIn:
         // 冷启动时登录会话可能仍在后台恢复，先确保完成再判定是否自动分享。

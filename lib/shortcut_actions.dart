@@ -4,7 +4,8 @@ import 'package:flutter/services.dart';
 
 /// 桌面长按图标的静态快捷方式动作。
 ///
-/// Android 侧在 `shortcuts.xml` 中声明两条快捷方式（一键打卡 / 继续阅读），
+/// Android 侧在 `shortcuts.xml` 中声明四条快捷方式
+/// （继续阅读 / 一键打卡 / 新建笔记 / DeepSeek），
 /// 点击后会把对应 action 带到 [MainActivity] 的启动 Intent 或 onNewIntent。
 /// 原生侧用 `pendingShortcut` 保存动作，Dart 侧通过 [consumeLaunchAction] 原子
 /// 拉取并清空，保证同一动作只被处理一次。
@@ -21,6 +22,9 @@ class ShortcutActions {
 
   /// 新建笔记：直接打开新建笔记输入框。
   static const String newNote = 'new_note';
+
+  /// DeepSeek：直接打开首页下拉露出的 DeepSeek 聊天页。
+  static const String deepSeekChat = 'deepseek_chat';
 
   /// 拉取并消费待处理的快捷方式动作；无动作时返回 null。
   static Future<String?> consumeLaunchAction() async {

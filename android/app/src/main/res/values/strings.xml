@@ -6,4 +6,6 @@
     <string name="shortcut_reading_long">继续阅读</string>
     <string name="shortcut_note_short">新建笔记</string>
     <string name="shortcut_note_long">新建笔记</string>
+    <string name="shortcut_deepseek_short">DeepSeek</string>
+    <string name="shortcut_deepseek_long">DeepSeek</string>
 </resources>

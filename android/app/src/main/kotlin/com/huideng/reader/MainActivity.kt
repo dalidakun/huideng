@@ -24,6 +24,7 @@ class MainActivity : FlutterActivity() {
     private val ACTION_QUICK_CHECKIN = "com.huideng.reader.action.QUICK_CHECKIN"
     private val ACTION_CONTINUE_READING = "com.huideng.reader.action.CONTINUE_READING"
     private val ACTION_NEW_NOTE = "com.huideng.reader.action.NEW_NOTE"
+    private val ACTION_DEEPSEEK_CHAT = "com.huideng.reader.action.DEEPSEEK_CHAT"
 
     private var appChannel: MethodChannel? = null
     private var pendingShortcut: String? = null
@@ -33,6 +34,7 @@ class MainActivity : FlutterActivity() {
             ACTION_QUICK_CHECKIN -> "quick_checkin"
             ACTION_CONTINUE_READING -> "continue_reading"
             ACTION_NEW_NOTE -> "new_note"
+            ACTION_DEEPSEEK_CHAT -> "deepseek_chat"
             else -> null
         }
 

@@ -35,4 +35,16 @@
             android:targetClass="com.huideng.reader.MainActivity" />
         <categories android:name="android.shortcut.conversation" />
     </shortcut>
+    <!-- 首页下拉露出的 DeepSeek 聊天页：点按直接进入同一页面 -->
+    <shortcut
+        android:shortcutId="deepseek_chat"
+        android:enabled="true"
+        android:icon="@mipmap/ic_shortcut_deepseek"
+        android:shortcutShortLabel="@string/shortcut_deepseek_short"
+        android:shortcutLongLabel="@string/shortcut_deepseek_long">
+        <intent
+            android:action="com.huideng.reader.action.DEEPSEEK_CHAT"
+            android:targetPackage="com.huideng.reader"
+            android:targetClass="com.huideng.reader.MainActivity" />
+    </shortcut>
 </shortcuts>
