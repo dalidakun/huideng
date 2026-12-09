@@ -128,6 +128,57 @@ String formatBytes(int bytes) {
   return '$bytes B';
 }
 
+/// 比较 `1.2.10` 这类版本名：逐段按数值比较，返回负数/0/正数。
+///
+/// 比较前忽略 `+build` 后缀与前导 `v`（Android 的 versionName 不含 build 号，
+/// 这里只是让比较更稳）。写成纯函数便于测试；真正的「是否已升级」由
+/// [isUpgradeInstalled] 判断。
+int compareVersionNames(String a, String b) {
+  String core(String value) {
+    final trimmed = value.trim();
+    final plus = trimmed.indexOf('+');
+    var result = plus >= 0 ? trimmed.substring(0, plus) : trimmed;
+    if (result.startsWith('v') || result.startsWith('V')) {
+      result = result.substring(1);
+    }
+    return result;
+  }
+
+  List<int> segments(String value) => core(value)
+      .split(RegExp(r'[^0-9]+'))
+      .where((part) => part.isNotEmpty)
+      .map((part) => int.tryParse(part) ?? 0)
+      .toList(growable: false);
+
+  final left = segments(a);
+  final right = segments(b);
+  final length = left.length > right.length ? left.length : right.length;
+  for (var i = 0; i < length; i++) {
+    final x = i < left.length ? left[i] : 0;
+    final y = i < right.length ? right[i] : 0;
+    if (x != y) return x.compareTo(y);
+  }
+  return 0;
+}
+
+/// 手机上的版本是否已经达到（或超过）下载包对应的版本。
+///
+/// 这是「安装包什么时候才能删」的唯一依据：只要系统安装器被拉起就删包，
+/// 用户误操作取消安装后就得重新下载几十 MB。优先比较 versionCode，
+/// 缺失时退回版本名比较；都判断不了时按「还没装」处理（保留安装包）。
+bool isUpgradeInstalled({
+  required String currentVersion,
+  required int currentCode,
+  required String targetVersion,
+  required int targetCode,
+}) {
+  if (targetCode > 0) {
+    return currentCode > 0 && currentCode >= targetCode;
+  }
+  if (targetVersion.trim().isEmpty) return false;
+  return compareVersionNames(currentVersion, targetVersion) >= 0;
+}
+
 /// 发起后台下载的结果。
 enum UpdateStartResult {
   /// 已开始下载。
@@ -386,6 +437,11 @@ class UpdateService {
   }
 
   /// 安装已下载的安装包。失败时返回具体原因，由界面给出对应引导。
+  ///
+  /// 注意：返回 [UpdateInstallResult.opened] 只表示系统安装器被拉起，
+  /// 并不代表安装成功（用户可能在安装界面里取消/误操作）。所以这里
+  /// **不清理安装包与待安装记录**，一切留到 [reconcileInstalledVersion]
+  /// 确认手机上的版本真的升上去了再删——否则用户取消一次安装就得重新下载。
   static Future<UpdateInstallResult> installDownloaded() async {
     final status = downloadStatus.value;
     final path = status.path;
@@ -400,8 +456,8 @@ class UpdateService {
     }
     final opened = await _openInstaller(path);
     if (!opened) return UpdateInstallResult.failed;
-    downloadStatus.value = UpdateDownloadStatus.idle;
-    await _clearPersisted();
+    // 安装器已拉起：保留「下载完成」状态与安装包，安装失败/取消时还能再装。
+    await _persist(done: true, path: path);
     return UpdateInstallResult.opened;
   }
 
@@ -417,9 +473,46 @@ class UpdateService {
   }
 
   /// App 回到前台时刷新一次下载进度（后台期间定时器可能被系统节流）。
+  ///
+  /// 从系统安装器返回时也会走到这里：先确认版本是否真的升上去了，
+  /// 只有确认升级完成后才删安装包。
   static Future<void> refreshDownload() async {
+    await reconcileInstalledVersion();
     if (!downloadStatus.value.isDownloading || _downloadId == null) return;
     await _poll();
+  }
+
+  /// 核对手机上的 App 版本是否已经达到下载包对应的版本。
+  ///
+  /// 这是安装包唯一的「销毁开关」：每次从安装器返回、以及每次冷启动都会调用。
+  ///  - 已升级 → 删除安装包、移除系统下载记录、清空待安装状态；
+  ///  - 还没升级（用户取消安装/安装失败） → 原样保留，用户可再次点「立即安装」。
+  ///
+  /// 返回 true 表示本次确实清理了。
+  static Future<bool> reconcileInstalledVersion() async {
+    final status = downloadStatus.value;
+    if (!status.isCompleted) return false;
+    String installedVersion;
+    int installedCode;
+    try {
+      final info = await PackageInfo.fromPlatform();
+      installedVersion = info.version;
+      installedCode = int.tryParse(info.buildNumber) ?? 0;
+    } catch (_) {
+      // 读不到包信息时不能断定已升级，保留安装包。
+      return false;
+    }
+    final targetVersion =
+        _downloadVersion.isNotEmpty ? _downloadVersion : status.version;
+    final upgraded = isUpgradeInstalled(
+      currentVersion: installedVersion,
+      currentCode: installedCode,
+      targetVersion: targetVersion,
+      targetCode: _downloadCode,
+    );
+    if (!upgraded) return false;
+    await _discardDownloaded(path: status.path);
+    return true;
   }
 
   /// 读取上次会话遗留的下载任务：
@@ -441,9 +534,14 @@ class UpdateService {
 
       final current = await PackageInfo.fromPlatform();
       final currentCode = int.tryParse(current.buildNumber) ?? 0;
-      if (code > 0 && code <= currentCode) {
-        // 新版本已经装上，之前的安装包记录不再需要。
-        await _clearPersisted();
+      if (isUpgradeInstalled(
+        currentVersion: current.version,
+        currentCode: currentCode,
+        targetVersion: version,
+        targetCode: code,
+      )) {
+        // 确认新版本已经装上：这时才删掉安装包、系统下载记录和待安装记录。
+        await _discardDownloaded(path: savedPath, nativeId: id);
         return;
       }
 
@@ -454,8 +552,7 @@ class UpdateService {
 
       if (done) {
         if (savedPath.isEmpty || !await File(savedPath).exists()) {
-          await _clearPersisted();
-          _downloadId = null;
+          await _discardDownloaded(path: savedPath);
           return;
         }
         downloadStatus.value = UpdateDownloadStatus(
@@ -469,8 +566,7 @@ class UpdateService {
 
       final data = await _queryNativeDownload(id);
       if (data == null) {
-        await _clearPersisted();
-        _downloadId = null;
+        await _discardDownloaded(path: savedPath);
         return;
       }
       final status = (data['status'] as num?)?.toInt() ?? 0;
@@ -614,6 +710,36 @@ class UpdateService {
   }
 
   // ------------------------------------------------------------- 持久化记录
+
+  /// 丢弃已下载的安装包与相关记录。
+  ///
+  /// 只在「确认 App 已升级」或「安装包已不存在」时调用。删文件、移除系统
+  /// 下载记录、清空内存状态与持久化记录一起做，避免留下孤儿文件。
+  static Future<void> _discardDownloaded({
+    String path = '',
+    int? nativeId,
+  }) async {
+    final id = nativeId ?? _downloadId;
+    _pollTimer?.cancel();
+    _downloadId = null;
+    _finishing = false;
+    _downloadVersion = '';
+    _downloadCode = 0;
+    _downloadSha = '';
+    if (path.isNotEmpty) {
+      try {
+        final file = File(path);
+        if (await file.exists()) await file.delete();
+      } catch (_) {
+        // 删不掉不影响正确性：记录已清空，下次下载会覆盖同名文件。
+      }
+    }
+    if (id != null && id > 0) await _cancelNativeDownload(id);
+    if (!downloadStatus.value.isIdle) {
+      downloadStatus.value = UpdateDownloadStatus.idle;
+    }
+    await _clearPersisted();
+  }
 
   static Future<void> _persist({required bool done, String path = ''}) async {
     final id = _downloadId;

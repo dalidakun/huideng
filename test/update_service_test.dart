@@ -1,13 +1,20 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:my_flutter_app/update_service.dart';
 
 /// 后台下载状态与「下载完成提示安装」的回归测试。
 ///
 /// 真正的下载走系统 DownloadManager，无法在单元测试里跑；
-/// 这里覆盖纯逻辑（状态文案）与界面提示（下载完成 → 弹窗提示安装）。
+/// 这里覆盖纯逻辑（状态文案、版本判断）与界面提示（下载完成 → 弹窗提示安装）。
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   tearDown(() {
     UpdateService.downloadStatus.value = UpdateDownloadStatus.idle;
   });
@@ -44,6 +51,152 @@ void main() {
       expect(next.phase, UpdateDownloadPhase.downloading);
       expect(next.version, '1.4.1');
       expect(next.progress, 0.9);
+    });
+  });
+
+  group('版本判断', () {
+    test('版本名逐段按数值比较', () {
+      expect(compareVersionNames('1.2.10', '1.2.9'), greaterThan(0));
+      expect(compareVersionNames('1.10', '1.9'), greaterThan(0));
+      expect(compareVersionNames('3.5.7', '3.5.7'), 0);
+      expect(compareVersionNames('3.5.7', '3.6.0'), lessThan(0));
+      expect(compareVersionNames('3.5.7', '3.5.7+43'), 0);
+      expect(compareVersionNames('v3.5.8', '3.5.7'), greaterThan(0));
+    });
+
+    test('优先按 versionCode 判断是否已升级', () {
+      expect(
+        isUpgradeInstalled(
+          currentVersion: '3.5.7',
+          currentCode: 43,
+          targetVersion: '3.5.8',
+          targetCode: 44,
+        ),
+        isFalse,
+      );
+      expect(
+        isUpgradeInstalled(
+          currentVersion: '3.5.8',
+          currentCode: 44,
+          targetVersion: '3.5.8',
+          targetCode: 44,
+        ),
+        isTrue,
+      );
+      expect(
+        isUpgradeInstalled(
+          currentVersion: '3.6.0',
+          currentCode: 45,
+          targetVersion: '3.5.8',
+          targetCode: 44,
+        ),
+        isTrue,
+      );
+    });
+
+    test('没有 versionCode 时退回版本名比较', () {
+      expect(
+        isUpgradeInstalled(
+          currentVersion: '3.5.7',
+          currentCode: 0,
+          targetVersion: '3.5.8',
+          targetCode: 0,
+        ),
+        isFalse,
+      );
+      expect(
+        isUpgradeInstalled(
+          currentVersion: '3.5.8',
+          currentCode: 0,
+          targetVersion: '3.5.8',
+          targetCode: 0,
+        ),
+        isTrue,
+      );
+      expect(
+        isUpgradeInstalled(
+          currentVersion: '3.5.7',
+          currentCode: 0,
+          targetVersion: '',
+          targetCode: 0,
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('安装包保留策略', () {
+    const channel = MethodChannel('app_channel');
+    late Directory tempDir;
+    late File apk;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('huideng_update_test');
+      apk = File('${tempDir.path}/huideng_v9.9.9.apk')
+        ..writeAsBytesSync(const [0x50, 0x4B, 0x03, 0x04]);
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'canInstallApk':
+          case 'installApk':
+          case 'cancelApkDownload':
+          case 'openInstallSettings':
+            return true;
+          default:
+            return null;
+        }
+      });
+      UpdateService.downloadStatus.value = UpdateDownloadStatus(
+        phase: UpdateDownloadPhase.completed,
+        version: '9.9.9',
+        progress: 1,
+        path: apk.path,
+      );
+    });
+
+    tearDown(() async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      UpdateService.downloadStatus.value = UpdateDownloadStatus.idle;
+      try {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    test('拉起系统安装器后，安装包与待安装状态都保留', () async {
+      final result = await UpdateService.installDownloaded();
+
+      expect(result, UpdateInstallResult.opened);
+      expect(UpdateService.downloadStatus.value.isCompleted, isTrue);
+      expect(UpdateService.downloadStatus.value.path, apk.path);
+      // 用户可能取消安装/安装失败：安装包必须还在，能再次点「立即安装」。
+      expect(apk.existsSync(), isTrue);
+    });
+
+    test('还没升级时保留安装包，确认升级后才删除', () async {
+      PackageInfo.setMockInitialValues(
+        appName: '燃灯',
+        packageName: 'com.huideng.reader',
+        version: '3.5.7',
+        buildNumber: '43',
+        buildSignature: '',
+      );
+      expect(await UpdateService.reconcileInstalledVersion(), isFalse);
+      expect(UpdateService.downloadStatus.value.isCompleted, isTrue);
+      expect(apk.existsSync(), isTrue);
+
+      // 手机上的版本已经升到下载包对应版本：这时才清理安装包和状态。
+      PackageInfo.setMockInitialValues(
+        appName: '燃灯',
+        packageName: 'com.huideng.reader',
+        version: '9.9.9',
+        buildNumber: '99',
+        buildSignature: '',
+      );
+      expect(await UpdateService.reconcileInstalledVersion(), isTrue);
+      expect(UpdateService.downloadStatus.value.isIdle, isTrue);
+      expect(apk.existsSync(), isFalse);
     });
   });
 
