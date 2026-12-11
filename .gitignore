@@ -37,9 +37,13 @@ assets/大正藏经简体txt/
 !assets/images/*.png
 !assets/icon/*.png
 !assets/menpai/*.png
+# Android 启动图、桌面图标、桌面快捷方式图标是打包必需资源（AndroidManifest/shortcuts.xml 引用），必须入库
+!android/app/src/main/res/**/*.png
 missing_sutras.txt
 sutras.json
 temp_methods.txt
+# strip_sutra_metadata.py 生成的校验报告（可由脚本重新生成）
+tools/_strip_report.json
 lib/temp_methods.txt
 lib/temp_*.dart
 
